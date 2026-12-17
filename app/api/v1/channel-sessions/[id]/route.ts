@@ -33,6 +33,11 @@ import { extractBearer } from "@/lib/mcp/auth";
 import { CHANNEL_PROVIDER_SOCIAL, CHANNEL_PROVIDER_WAHA } from "@/lib/channels/capabilities";
 import { BOT_CHANNEL_PROVIDER, desligarRoboNoFornecedor } from "@/lib/channels/bot/connect";
 import { PARTNER_CHANNEL_PROVIDER, desfazerNoProvedor } from "@/lib/channels/connect";
+import {
+  CHAT_DE_VENDEDOR_PROVIDER,
+  desligarContaDeVendedor,
+  patchDoDesligamento,
+} from "@/lib/channels/chat-de-vendedor/desligar";
 import { resolverSaudeDaConexaoRemovida } from "@/lib/channels/health";
 import { sincronizarAvisoDePausa } from "@/lib/channels/central-de-pausa";
 import { desfazerWebhookDoNumero } from "@/lib/channels/meta/webhook-override";
@@ -466,6 +471,8 @@ export async function DELETE(
   let socialWebhook: "apagada" | "sem_integracao" | "falhou" | "nao_social" = "nao_social";
   let parceiro: "desfeito" | "nada_a_desfazer" | "sem_credencial" | "falhou" | "nao_parceiro" = "nao_parceiro";
   let robo: "desfeito" | "sem_credencial" | "falhou" | "nao_robo" = "nao_robo";
+  let chatDeVendedor: "desfeito" | "sem_credencial" | "falhou" | "nao_chat_de_vendedor" =
+    "nao_chat_de_vendedor";
 
   if (session.provider === CHANNEL_PROVIDER_WAHA) {
     const waha = getWahaClient();
@@ -532,6 +539,22 @@ export async function DELETE(
       });
     }
     patch.webhook_path_token = randomUUID().replace(/-/g, "");
+  } else if (session.provider === CHAT_DE_VENDEDOR_PROVIDER) {
+    // Chat de vendedor (multicontas): desfaz o webhook registrado NESTA conta
+    // antes de apagar a credencial que autoriza a chamada. Best-effort: falha
+    // vai para a auditoria e não impede a exclusão.
+    chatDeVendedor = await desligarContaDeVendedor(createAdminClient(), {
+      organizationId: activeOrg.orgId,
+      channelSessionId: id,
+    });
+    if (chatDeVendedor === "falhou") {
+      logger.warn("Falha ao desfazer o webhook da conta de vendedor no provedor", {
+        requestId,
+        channel_session_id: id,
+        organization_id: activeOrg.orgId,
+      });
+    }
+    Object.assign(patch, patchDoDesligamento());
   } else if (session.provider === PARTNER_CHANNEL_PROVIDER) {
     // ─── O QUE A INSTALAÇÃO FEZ NO PROVEDOR PARCEIRO NÃO FICA ÓRFÃO ──────────
     //
@@ -658,7 +681,9 @@ export async function DELETE(
   // pelo service role (migration 9104). O filtro de organização abaixo é o
   // mesmo nos dois clientes, resolvido da sessão.
   const escritor =
-    session.zernio_credencial_da_instalacao === true || "meta_token_encrypted" in patch
+    session.zernio_credencial_da_instalacao === true ||
+    "meta_token_encrypted" in patch ||
+    session.provider === CHAT_DE_VENDEDOR_PROVIDER
       ? createAdminClient()
       : supabase;
   if (arquivar) {
@@ -733,6 +758,7 @@ export async function DELETE(
       social_webhook: socialWebhook,
       parceiro,
       robo,
+      chat_de_vendedor: chatDeVendedor,
       ...impact.history,
       ...impact.configuration,
     },

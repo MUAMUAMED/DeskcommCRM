@@ -6,6 +6,7 @@ const h = vi.hoisted(() => ({
   support: vi.fn(),
   audit: vi.fn(),
   find: vi.fn(),
+  list: vi.fn(),
   save: vi.fn(),
   validar: vi.fn(),
   ligado: vi.fn(),
@@ -18,6 +19,7 @@ vi.mock("@/lib/audit", () => ({ audit: h.audit }));
 vi.mock("@/lib/webhooks/secrets", () => ({ encryptWebhookSecret: h.encrypt }));
 vi.mock("@/lib/channels/chat-de-vendedor/session", () => ({
   findChatDeVendedorSession: h.find,
+  listChatDeVendedorSessions: h.list,
   saveChatDeVendedorSession: h.save,
 }));
 vi.mock("@/lib/channels/chat-de-vendedor/validate-credentials", () => ({
@@ -56,6 +58,7 @@ beforeEach(() => {
   h.support.mockResolvedValue(null);
   h.encrypt.mockImplementation(async (_: unknown, v: string) => `enc(${v})`);
   h.find.mockResolvedValue(SESSAO);
+  h.list.mockResolvedValue([SESSAO]);
   h.save.mockResolvedValue({ error: null, channelSessionId: "sess-1" });
   h.validar.mockResolvedValue({ ok: true, webhookRegistrado: true });
 });
@@ -90,7 +93,46 @@ describe("ligado", () => {
     const { data } = JSON.parse(texto);
     expect(data).toMatchObject({ label: "Canal do vendedor", connected: true, has_token: true, seller_id: "seller-42" });
     expect(data.webhook_url).toMatch(/\/api\/v1\/webhooks\/channel\/a{48}$/);
-    expect(h.find).toHaveBeenCalledWith({}, "org-confiavel");
+    expect(h.list).toHaveBeenCalledWith({}, "org-confiavel");
+    expect(data.accounts).toHaveLength(1);
+  });
+
+  it("GET lista TODAS as contas conectadas da organização (multicontas)", async () => {
+    h.list.mockResolvedValue([
+      SESSAO,
+      { ...SESSAO, id: "sess-2", sellerId: "seller-77", displayName: "Loja Centro", webhookPathToken: "b".repeat(48) },
+    ]);
+    const { data } = await (await GET(req("GET"))).json();
+    expect(data.connected).toBe(true);
+    expect(data.accounts.map((c: { seller_id: string }) => c.seller_id)).toEqual(["seller-42", "seller-77"]);
+    expect(data.accounts[1].webhook_url).toMatch(/\/b{48}$/);
+    // Nenhuma conta expõe o token.
+    expect(JSON.stringify(data)).not.toContain("enc(");
+  });
+
+  it("POST de uma conta NOVA cria outra conexão ao lado das existentes", async () => {
+    h.find.mockResolvedValue(null);
+    const r = await POST(req("POST", { token: "x".repeat(30), seller_id: "seller-novo", display_name: "Loja Sul" }));
+    expect(r.status).toBe(200);
+    expect(h.find).toHaveBeenCalledWith({}, "org-confiavel", "seller-novo");
+    expect(h.save.mock.calls[0]![1]).toMatchObject({ existente: null, sellerId: "seller-novo", displayName: "Loja Sul" });
+    const { data } = await r.json();
+    expect(data.created).toBe(true);
+  });
+
+  it("POST da MESMA conta só troca o token da conexão dela", async () => {
+    const r = await POST(req("POST", { token: "x".repeat(30), seller_id: "seller-42" }));
+    expect(r.status).toBe(200);
+    expect(h.find).toHaveBeenCalledWith({}, "org-confiavel", "seller-42");
+    expect(h.save.mock.calls[0]![1]).toMatchObject({ existente: SESSAO, displayName: "Loja" });
+    expect((await r.json()).data.created).toBe(false);
+  });
+
+  it("conta já ligada em OUTRA organização devolve 409 legível", async () => {
+    h.find.mockResolvedValue(null);
+    h.save.mockResolvedValue({ error: "duplicate key value violates unique constraint", channelSessionId: null });
+    const r = await POST(req("POST", { token: "x".repeat(30), seller_id: "seller-de-outra" }));
+    expect(r.status).toBe(409);
   });
 
   it("POST sem os dois campos recusa com 422 antes de falar com o provedor", async () => {

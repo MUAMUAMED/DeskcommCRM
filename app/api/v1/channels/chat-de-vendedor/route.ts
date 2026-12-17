@@ -1,7 +1,12 @@
 /**
- * GET  /api/v1/channels/chat-de-vendedor — estado da conexão + o que colar no provedor.
+ * GET  /api/v1/channels/chat-de-vendedor — as contas conectadas (MULTICONTAS) e o
+ *                                          que colar no provedor de cada uma.
  * POST /api/v1/channels/chat-de-vendedor — VALIDA o token (e registra o webhook) e
- *                                          só então grava.
+ *                                          só então grava. Conta nova = conexão
+ *                                          nova; a mesma conta = troca de token.
+ *
+ * Para desconectar UMA conta, use `DELETE /api/v1/channel-sessions/<id>`, como
+ * nos demais canais.
  *
  * O canal do chat de vendedor (issue #2927) — a marca mora no seam
  * (`lib/channels/chat-de-vendedor/`), nunca aqui. O caminho e o corpo não
@@ -40,6 +45,7 @@ import {
 } from "@/lib/channels/chat-de-vendedor/credentials";
 import {
   findChatDeVendedorSession,
+  listChatDeVendedorSessions,
   saveChatDeVendedorSession,
 } from "@/lib/channels/chat-de-vendedor/session";
 import { validarCredencialChatDeVendedor } from "@/lib/channels/chat-de-vendedor/validate-credentials";
@@ -56,7 +62,14 @@ const conectarSchema = z.object({
   token: z.string().trim().min(20).max(2000),
   /** A conta de vendedor: é a coluna de referência da sessão e o `sessionRef` do envio. */
   seller_id: z.string().trim().min(3).max(120),
+  /** Apelido opcional da conta (ex.: "Loja Centro"). Sem ele, a conta é batizada pela marca + id. */
+  display_name: z.string().trim().min(1).max(80).optional(),
 });
+
+/** 23505 = o índice único de contas ativas: a conta já está ligada em OUTRA organização. */
+function contaEmUsoNoutraOrganizacao(error: string): boolean {
+  return /23505|duplicate key|unique/i.test(error);
+}
 
 function naoExiste(requestId: string): NextResponse {
   return fail("not_found", "not found", 404, { requestId });
@@ -70,21 +83,31 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   if (!authz.ok) return authz.response;
 
   const admin = createAdminClient();
-  const sessao = await findChatDeVendedorSession(admin, authz.org.orgId);
-  const ativa = sessao && !sessao.archivedAt ? sessao : null;
+  const sessoes = await listChatDeVendedorSessions(admin, authz.org.orgId);
+  const base = basePublicaDaInstalacao(req);
+  const contas = sessoes.map((s) => ({
+    channel_session_id: s.id,
+    seller_id: s.sellerId,
+    display_name: s.displayName,
+    status: s.status,
+    has_token: s.hasToken,
+    webhook_url: s.webhookPathToken ? `${base}/api/v1/webhooks/channel/${s.webhookPathToken}` : null,
+  }));
+  // Os campos de UMA conta continuam no topo (a primeira) para quem já
+  // consumia a resposta antiga; a lista completa está em `accounts`.
+  const primeira = contas[0] ?? null;
 
   return ok(
     {
       label: CHAT_DE_VENDEDOR_LABEL,
-      connected: Boolean(ativa),
-      channel_session_id: ativa?.id ?? null,
-      has_token: Boolean(ativa?.hasToken),
-      seller_id: ativa?.sellerId ?? null,
-      display_name: ativa?.displayName ?? null,
-      status: ativa?.status ?? null,
-      webhook_url: ativa?.webhookPathToken
-        ? `${basePublicaDaInstalacao(req)}/api/v1/webhooks/channel/${ativa.webhookPathToken}`
-        : null,
+      connected: contas.length > 0,
+      accounts: contas,
+      channel_session_id: primeira?.channel_session_id ?? null,
+      has_token: Boolean(primeira?.has_token),
+      seller_id: primeira?.seller_id ?? null,
+      display_name: primeira?.display_name ?? null,
+      status: primeira?.status ?? null,
+      webhook_url: primeira?.webhook_url ?? null,
     },
     { requestId },
   );
@@ -143,10 +166,15 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     );
   }
 
-  const existente = await findChatDeVendedorSession(admin, orgId);
-  // O nome do provedor só batiza a conexão; depois dela o nome é do operador
-  // (Renomear), e salvar o token de novo não o apaga.
-  const displayName = existente?.displayName || CHAT_DE_VENDEDOR_LABEL;
+  // Procura pela CONTA, não pela organização: uma conta nova ganha conexão
+  // própria ao lado das outras; a mesma conta só troca o token.
+  const existente = await findChatDeVendedorSession(admin, orgId, parsed.data.seller_id);
+  // O apelido digitado vale; sem ele, o nome que já existe (Renomear) é mantido,
+  // e uma conta nova é batizada pela marca + id para se distinguir das demais.
+  const displayName =
+    parsed.data.display_name ||
+    existente?.displayName ||
+    `${CHAT_DE_VENDEDOR_LABEL} · ${parsed.data.seller_id}`;
 
   const { error, channelSessionId } = await saveChatDeVendedorSession(admin, {
     organizationId: orgId,
@@ -163,6 +191,14 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // `saveChatDeVendedorSession` devolve só a mensagem: é ela que carrega o limite do plano.
     const limite = traduzirLimiteDoPlano(error, authz.user.idioma);
     if (limite) return fail(limite.code, limite.message, 409, { requestId, details: limite.details });
+    if (contaEmUsoNoutraOrganizacao(error)) {
+      return fail(
+        "conflict",
+        t("Esta conta de vendedor já está conectada em outra empresa desta instalação."),
+        409,
+        { requestId },
+      );
+    }
     return fail("internal_error", error, 500, { requestId });
   }
 
@@ -181,7 +217,14 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   }
 
   return ok(
-    { connected: true, seller_id: parsed.data.seller_id, webhook_url: webhookUrl },
+    {
+      connected: true,
+      channel_session_id: channelSessionId,
+      seller_id: parsed.data.seller_id,
+      display_name: displayName,
+      created: !existente,
+      webhook_url: webhookUrl,
+    },
     { requestId },
   );
 }

@@ -7,6 +7,10 @@ import { supportWriteError } from "@/lib/impersonate/support";
 import { ConexoesShell } from "@/components/connections/ConexoesShell";
 import { ROTULO_DO_CANAL as ROTULO_DO_ROBO } from "@/lib/channels/bot/connect";
 import { canalGraphParceiroLigado, GRAPH_PARTNER_LABEL } from "@/lib/channels/graph-parceiro/credentials";
+import {
+  canalChatDeVendedorLigado,
+  CHAT_DE_VENDEDOR_LABEL,
+} from "@/lib/channels/chat-de-vendedor/credentials";
 import { moduloLigado } from "@/lib/instalacao/modulos";
 import { chatNoSiteLigado } from "@/lib/channels/webchat/modulo";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -55,6 +59,7 @@ export default async function ConnectionsPage() {
         graphParceiro={canalGraphParceiroLigado() ? { label: GRAPH_PARTNER_LABEL } : null}
         bot={roboLigado ? { label: ROTULO_DO_ROBO } : null}
         chat={chatLigado ? { label: traduzir("Chat no site", idioma) } : null}
+        chatDeVendedor={canalChatDeVendedorLigado() ? { label: CHAT_DE_VENDEDOR_LABEL } : null}
       />
     </div>
   );

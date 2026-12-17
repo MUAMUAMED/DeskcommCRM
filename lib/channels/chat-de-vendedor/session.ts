@@ -43,8 +43,36 @@ function toSessao(row: Record<string, unknown> | null): ChatDeVendedorSession | 
 }
 
 /**
- * A sessão deste canal na organização — a ATIVA primeiro. Reconectar por cima
- * de uma arquivada precisa trazer a linha de volta, não criar outra ao lado.
+ * As contas de vendedor ATIVAS desta organização (multicontas). A organização
+ * pode ligar quantas contas quiser, cada uma com o seu token, o seu webhook e a
+ * sua linha em `channel_sessions` — o envio já resolve a credencial por
+ * (organização, conta), e a entrada resolve a sessão pelo token do path.
+ *
+ * LANÇA quando a consulta falha.
+ */
+export async function listChatDeVendedorSessions(
+  admin: SupabaseClient,
+  organizationId: string,
+): Promise<ChatDeVendedorSession[]> {
+  const { data, error } = await admin
+    .from("channel_sessions")
+    .select(COLUNAS)
+    .eq("organization_id", organizationId)
+    .eq("provider", CHANNEL_PROVIDER_OLX)
+    .is("archived_at", null)
+    .order("created_at", { ascending: true });
+  if (error) throw new Error(`chat_de_vendedor_session_list_failed: ${error.message}`);
+  return ((data as Record<string, unknown>[] | null) ?? [])
+    .map(toSessao)
+    .filter((s): s is ChatDeVendedorSession => s !== null);
+}
+
+/**
+ * A sessão DESTA conta de vendedor na organização — a ATIVA primeiro.
+ * Reconectar a mesma conta (trocar o token) atualiza a linha dela, e reconectar
+ * por cima de uma arquivada a traz de volta, em vez de criar outra ao lado.
+ * Uma conta NOVA não acha nada e ganha linha própria: é isso que deixa a
+ * organização ter várias contas ao mesmo tempo.
  *
  * LANÇA quando a consulta falha: "não há sessão" e "não consegui perguntar"
  * levam a desfechos diferentes (conectar de novo × tentar depois).
@@ -52,12 +80,14 @@ function toSessao(row: Record<string, unknown> | null): ChatDeVendedorSession | 
 export async function findChatDeVendedorSession(
   admin: SupabaseClient,
   organizationId: string,
+  sellerId: string,
 ): Promise<ChatDeVendedorSession | null> {
   const { data, error } = await admin
     .from("channel_sessions")
     .select(COLUNAS)
     .eq("organization_id", organizationId)
     .eq("provider", CHANNEL_PROVIDER_OLX)
+    .eq("olx_seller_id", sellerId)
     .order("archived_at", { ascending: true, nullsFirst: true })
     .order("created_at", { ascending: false })
     .limit(1);

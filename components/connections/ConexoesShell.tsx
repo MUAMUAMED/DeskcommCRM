@@ -7,6 +7,7 @@ import { RedesSociaisClient } from "./RedesSociaisClient";
 import { CanalBotClient } from "./CanalBotClient";
 import { CanalChatClient } from "./CanalChatClient";
 import { CanalGraphParceiroClient } from "./CanalGraphParceiroClient";
+import { CanalChatDeVendedorClient } from "./CanalChatDeVendedorClient";
 import { CanalOficialClient } from "./CanalOficialClient";
 import { CanalParceiroClient } from "./CanalParceiroClient";
 import { CanalVozClient } from "./CanalVozClient";
@@ -52,6 +53,7 @@ export function ConexoesShell({
   graphParceiro = null,
   bot = null,
   chat = null,
+  chatDeVendedor = null,
 }: {
   wahaConfigured: boolean;
   wacallsConfigured: boolean;
@@ -73,6 +75,11 @@ export function ConexoesShell({
    * `null`, e a aba nem é montada, nem por `?aba=`. O rótulo vem do servidor pelo mesmo motivo.
    */
   chat?: { label: string } | null;
+  /**
+   * O chat de vendedor do marketplace (multicontas) é OPCIONAL DA INSTALAÇÃO:
+   * desligado = `null`, e a aba nem é montada, nem por `?aba=`.
+   */
+  chatDeVendedor?: { label: string } | null;
 }) {
   const t = useT();
   const router = useRouter();
@@ -95,7 +102,9 @@ export function ConexoesShell({
                 ? "bot"
                 : abaParam === "chat" && chat
                   ? "chat"
-                  : "numeros";
+                  : abaParam === "vendedor" && chatDeVendedor
+                    ? "vendedor"
+                    : "numeros";
   const sub = params.get("sub") === "templates" ? "templates" : "conexao";
 
   const irPara = (proximaAba: string, proximaSub?: string): void => {
@@ -134,6 +143,7 @@ export function ConexoesShell({
         {graphParceiro && <TabsTrigger value="graph">{graphParceiro.label}</TabsTrigger>}
         {bot && <TabsTrigger value="bot">{bot.label}</TabsTrigger>}
         {chat && <TabsTrigger value="chat">{chat.label}</TabsTrigger>}
+        {chatDeVendedor && <TabsTrigger value="vendedor">{chatDeVendedor.label}</TabsTrigger>}
       </TabsList>
 
       {bot && (
@@ -161,6 +171,12 @@ export function ConexoesShell({
         <TelefoniaClient podeCriarAgente={podeCriarAgenteDeVoz} />
       </TabsContent>
       <TabsContent value="sociais" className="mt-0"><RedesSociaisClient /></TabsContent>
+
+      {chatDeVendedor && (
+        <TabsContent value="vendedor" className="mt-0">
+          <CanalChatDeVendedorClient />
+        </TabsContent>
+      )}
 
       <TabsContent value="voz" className="mt-0">
         <CanalVozClient wacallsConfigured={wacallsConfigured} />
