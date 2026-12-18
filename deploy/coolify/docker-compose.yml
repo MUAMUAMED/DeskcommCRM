@@ -44,7 +44,7 @@ services:
       - ./deploy/coolify/supabase/db/_supabase.sql:/docker-entrypoint-initdb.d/migrations/97-_supabase.sql:ro
       - ./deploy/coolify/supabase/db/logs.sql:/docker-entrypoint-initdb.d/migrations/99-logs.sql:ro
       - ./deploy/coolify/supabase/db/pooler.sql:/docker-entrypoint-initdb.d/migrations/99-pooler.sql:ro
-      - deskcomm-db-data:/var/lib/postgresql/data
+      - deskcomm-pgdata:/var/lib/postgresql/data
       - deskcomm-db-config:/etc/postgresql-custom
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres", "-h", "localhost"]
@@ -504,7 +504,7 @@ services:
     logging: *logging
 
 volumes:
-  deskcomm-db-data:
+  deskcomm-pgdata:
   deskcomm-db-config:
   deskcomm-storage:
   deskcomm-waha-data:
