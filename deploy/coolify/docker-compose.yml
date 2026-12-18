@@ -291,7 +291,8 @@ services:
     labels:
       # Rotas do Supabase no MESMO domínio do CRM (o app espera assim).
       - traefik.enable=true
-      - traefik.http.routers.deskcomm-supabase.rule=Host(`${DOMAIN}`) && (PathPrefix(`/auth/v1`) || PathPrefix(`/rest/v1`) || PathPrefix(`/realtime/v1`) || PathPrefix(`/storage/v1`) || PathPrefix(`/graphql/v1`))
+      - traefik.docker.network=pwpcgmrzoyujx1q4hlglxqsz
+      - traefik.http.routers.deskcomm-supabase.rule=Host(`crm.mouhameddy.duckdns.org`) && (PathPrefix(`/auth/v1`) || PathPrefix(`/rest/v1`) || PathPrefix(`/realtime/v1`) || PathPrefix(`/storage/v1`) || PathPrefix(`/graphql/v1`))
       - traefik.http.routers.deskcomm-supabase.entrypoints=https
       - traefik.http.routers.deskcomm-supabase.tls=true
       - traefik.http.routers.deskcomm-supabase.tls.certresolver=letsencrypt
@@ -299,7 +300,7 @@ services:
       - traefik.http.routers.deskcomm-supabase.service=deskcomm-supabase
       - traefik.http.services.deskcomm-supabase.loadbalancer.server.port=8000
       # Webhook global do WhatsApp: só por dentro da rede. De fora, 403.
-      - traefik.http.routers.deskcomm-waha-bloqueado.rule=Host(`${DOMAIN}`) && Path(`/api/v1/webhooks/waha`)
+      - traefik.http.routers.deskcomm-waha-bloqueado.rule=Host(`crm.mouhameddy.duckdns.org`) && Path(`/api/v1/webhooks/waha`)
       - traefik.http.routers.deskcomm-waha-bloqueado.entrypoints=https
       - traefik.http.routers.deskcomm-waha-bloqueado.tls=true
       - traefik.http.routers.deskcomm-waha-bloqueado.tls.certresolver=letsencrypt
