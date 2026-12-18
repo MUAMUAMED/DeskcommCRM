@@ -1,0 +1,510 @@
+# DeskcommCRM (fork MUAMUAMED, branch olx-multicontas) — TUDO no servidor Alfa
+# (ARM64), via Coolify, com TETO DE MEMÓRIA por serviço.
+#
+# Soma dos tetos (mem_limit): ~4,5 GB. Se um serviço passar do teto dele, o
+# kernel mata SÓ aquele container e o Docker o reinicia — o servidor e os
+# outros serviços (Shinobi, OpenCode...) não são afetados. `memswap_limit` igual
+# ao `mem_limit` impede que o container "fuja" para o swap da máquina.
+#
+#   Banco (Supabase enxuto)        App (CRM)
+#   db ............ 1024m          app ......... 768m
+#   auth .......... 128m           worker ...... 448m
+#   rest .......... 128m           waha ........ 768m
+#   realtime ...... 256m           scheduler ... 64m
+#   storage ....... 192m           redis ....... 96m
+#   meta .......... 128m           srh ......... 96m
+#   api-gw ........ 128m
+#   imgproxy ...... 96m            TOTAL ....... ~4,3 GB (+ folga até 4,5)
+#   db-init (roda e sai) 256m
+#
+# Fora de propósito: Studio, Edge Functions, Analytics/Vector e Supavisor —
+# o CRM não usa nenhum deles, e juntos passariam de 1,5 GB.
+#
+# Segredos: NÃO ficam aqui. Vêm das variáveis de ambiente do Coolify (${...}).
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  # ─── Supabase ─────────────────────────────────────────────────────────────
+  db:
+    image: supabase/postgres:17.6.1.136
+    restart: unless-stopped
+    mem_limit: 1024m
+    memswap_limit: 1024m
+    shm_size: 128m
+    volumes:
+      - ./deploy/coolify/supabase/db/realtime.sql:/docker-entrypoint-initdb.d/migrations/99-realtime.sql:ro
+      - ./deploy/coolify/supabase/db/webhooks.sql:/docker-entrypoint-initdb.d/init-scripts/98-webhooks.sql:ro
+      - ./deploy/coolify/supabase/db/roles.sql:/docker-entrypoint-initdb.d/init-scripts/99-roles.sql:ro
+      - ./deploy/coolify/supabase/db/jwt.sql:/docker-entrypoint-initdb.d/init-scripts/99-jwt.sql:ro
+      - ./deploy/coolify/supabase/db/_supabase.sql:/docker-entrypoint-initdb.d/migrations/97-_supabase.sql:ro
+      - ./deploy/coolify/supabase/db/logs.sql:/docker-entrypoint-initdb.d/migrations/99-logs.sql:ro
+      - ./deploy/coolify/supabase/db/pooler.sql:/docker-entrypoint-initdb.d/migrations/99-pooler.sql:ro
+      - deskcomm-db-data:/var/lib/postgresql/data
+      - deskcomm-db-config:/etc/postgresql-custom
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    environment:
+      POSTGRES_HOST: /var/run/postgresql
+      PGPORT: 5432
+      POSTGRES_PORT: 5432
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: postgres
+      POSTGRES_DB: postgres
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXP: 3600
+    # Postgres ajustado para caber em 1 GB (o padrão da imagem assume mais RAM).
+    command:
+      - postgres
+      - -c
+      - config_file=/etc/postgresql/postgresql.conf
+      - -c
+      - log_min_messages=fatal
+      - -c
+      - shared_buffers=192MB
+      - -c
+      - effective_cache_size=512MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=64MB
+      - -c
+      - max_connections=80
+    logging: *logging
+
+  auth:
+    image: supabase/gotrue:v2.196.0
+    restart: unless-stopped
+    mem_limit: 128m
+    memswap_limit: 128m
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9999/health"]
+      timeout: 5s
+      interval: 10s
+      retries: 6
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      API_EXTERNAL_URL: ${PUBLIC_URL}
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${POSTGRES_PASSWORD}@db:5432/postgres
+      GOTRUE_DB_MAX_POOL_SIZE: 5
+      GOTRUE_DB_MAX_IDLE_POOL_SIZE: 2
+      GOTRUE_DB_CONN_MAX_IDLE_TIME: 5m
+      GOTRUE_SITE_URL: ${PUBLIC_URL}
+      GOTRUE_URI_ALLOW_LIST: ${PUBLIC_URL}/**
+      GOTRUE_DISABLE_SIGNUP: "false"
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_EXP: 3600
+      GOTRUE_JWT_SECRET: ${JWT_SECRET}
+      GOTRUE_JWT_ISSUER: ${PUBLIC_URL}/auth/v1
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
+      GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: "false"
+      # Sem SMTP configurado ainda: o cadastro é confirmado direto.
+      GOTRUE_MAILER_AUTOCONFIRM: "true"
+      GOTRUE_SMTP_ADMIN_EMAIL: ${OWNER_EMAIL}
+      GOTRUE_SMTP_HOST: ${SMTP_HOST:-}
+      GOTRUE_SMTP_PORT: ${SMTP_PORT:-587}
+      GOTRUE_SMTP_USER: ${SMTP_USERNAME:-}
+      GOTRUE_SMTP_PASS: ${SMTP_PASSWORD:-}
+      GOTRUE_SMTP_SENDER_NAME: DeskcommCRM
+      GOTRUE_MAILER_URLPATHS_INVITE: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_CONFIRMATION: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_RECOVERY: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_EMAIL_CHANGE: /auth/v1/verify
+      GOTRUE_EXTERNAL_PHONE_ENABLED: "false"
+      GOTRUE_SMS_AUTOCONFIRM: "false"
+    logging: *logging
+
+  rest:
+    image: postgrest/postgrest:v14.17
+    restart: unless-stopped
+    mem_limit: 128m
+    memswap_limit: 128m
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD}@db:5432/postgres
+      PGRST_DB_SCHEMAS: public,graphql_public
+      PGRST_DB_MAX_ROWS: 1000
+      PGRST_DB_POOL: 10
+      PGRST_DB_EXTRA_SEARCH_PATH: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_ADMIN_SERVER_PORT: 3001
+      PGRST_ADMIN_SERVER_HOST: localhost
+      PGRST_JWT_SECRET: ${JWT_SECRET}
+      PGRST_DB_USE_LEGACY_GUCS: "false"
+      PGRST_APP_SETTINGS_JWT_SECRET: ${JWT_SECRET}
+      PGRST_APP_SETTINGS_JWT_EXP: 3600
+    command: ["postgrest"]
+    logging: *logging
+
+  realtime:
+    image: supabase/realtime:v2.134.10
+    restart: unless-stopped
+    mem_limit: 256m
+    memswap_limit: 256m
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      default:
+        aliases: [realtime-dev.supabase-realtime]
+    environment:
+      PORT: 4000
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USER: supabase_admin
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_NAME: postgres
+      DB_AFTER_CONNECT_QUERY: "SET search_path TO _realtime"
+      DB_ENC_KEY: ${REALTIME_DB_ENC_KEY}
+      API_JWT_SECRET: ${JWT_SECRET}
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE}
+      METRICS_JWT_SECRET: ${JWT_SECRET}
+      ERL_AFLAGS: -proto_dist inet_tcp
+      DNS_NODES: "''"
+      RLIMIT_NOFILE: "10000"
+      APP_NAME: realtime
+      SEED_SELF_HOST: "true"
+      RUN_JANITOR: "true"
+      DISABLE_HEALTHCHECK_LOGGING: "true"
+    logging: *logging
+
+  imgproxy:
+    image: darthsim/imgproxy:v3.31.4
+    restart: unless-stopped
+    mem_limit: 96m
+    memswap_limit: 96m
+    volumes:
+      - deskcomm-storage:/var/lib/storage
+    environment:
+      IMGPROXY_BIND: ":5001"
+      IMGPROXY_LOCAL_FILESYSTEM_ROOT: /
+      IMGPROXY_USE_ETAG: "true"
+      IMGPROXY_ENABLE_WEBP_DETECTION: "true"
+      IMGPROXY_WORKERS: "1"
+    logging: *logging
+
+  storage:
+    image: supabase/storage-api:v1.74.0
+    restart: unless-stopped
+    mem_limit: 192m
+    memswap_limit: 192m
+    depends_on:
+      db:
+        condition: service_healthy
+      rest:
+        condition: service_started
+      imgproxy:
+        condition: service_started
+    volumes:
+      - deskcomm-storage:/var/lib/storage
+    environment:
+      ANON_KEY: ${ANON_KEY}
+      SERVICE_KEY: ${SERVICE_ROLE_KEY}
+      POSTGREST_URL: http://rest:3000
+      AUTH_JWT_SECRET: ${JWT_SECRET}
+      DATABASE_URL: postgres://supabase_storage_admin:${POSTGRES_PASSWORD}@db:5432/postgres
+      STORAGE_PUBLIC_URL: ${PUBLIC_URL}
+      REQUEST_ALLOW_X_FORWARDED_PATH: "true"
+      FILE_SIZE_LIMIT: 52428800
+      STORAGE_BACKEND: file
+      GLOBAL_S3_BUCKET: stub
+      FILE_STORAGE_BACKEND_PATH: /var/lib/storage
+      TENANT_ID: stub
+      REGION: stub
+      ENABLE_IMAGE_TRANSFORMATION: "true"
+      IMGPROXY_URL: http://imgproxy:5001
+      NODE_OPTIONS: --max-old-space-size=144
+    logging: *logging
+
+  meta:
+    image: supabase/postgres-meta:v0.99.0
+    restart: unless-stopped
+    mem_limit: 128m
+    memswap_limit: 128m
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PG_META_PORT: 8080
+      PG_META_DB_HOST: db
+      PG_META_DB_PORT: 5432
+      PG_META_DB_NAME: postgres
+      PG_META_DB_USER: postgres
+      PG_META_DB_PASSWORD: ${POSTGRES_PASSWORD}
+      CRYPTO_KEY: ${PG_META_CRYPTO_KEY}
+    logging: *logging
+
+  # Gateway do Supabase: /auth/v1, /rest/v1, /realtime/v1, /storage/v1.
+  api-gw:
+    image: envoyproxy/envoy:v1.39.1
+    restart: unless-stopped
+    mem_limit: 128m
+    memswap_limit: 128m
+    depends_on:
+      auth:
+        condition: service_started
+      rest:
+        condition: service_started
+    networks:
+      default:
+        aliases: [envoy, kong]
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 1 bash -c '</dev/tcp/127.0.0.1/8000'"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    volumes:
+      - ./deploy/coolify/supabase/envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro
+      - ./deploy/coolify/supabase/envoy/cds.yaml:/etc/envoy/cds.yaml:ro
+      - ./deploy/coolify/supabase/envoy/lds.template.yaml:/etc/envoy/lds.template.yaml:ro
+      - ./deploy/coolify/supabase/envoy/docker-entrypoint.sh:/docker-entrypoint.sh:ro
+    environment:
+      ANON_KEY: ${ANON_KEY}
+      SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
+      SUPABASE_PUBLIC_URL: ${PUBLIC_URL}
+      DASHBOARD_USERNAME: ${DASHBOARD_USERNAME}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD}
+    entrypoint: ["/bin/sh", "/docker-entrypoint.sh"]
+    labels:
+      # Rotas do Supabase no MESMO domínio do CRM (o app espera assim).
+      - traefik.enable=true
+      - traefik.http.routers.deskcomm-supabase.rule=Host(`${DOMAIN}`) && (PathPrefix(`/auth/v1`) || PathPrefix(`/rest/v1`) || PathPrefix(`/realtime/v1`) || PathPrefix(`/storage/v1`) || PathPrefix(`/graphql/v1`))
+      - traefik.http.routers.deskcomm-supabase.entrypoints=https
+      - traefik.http.routers.deskcomm-supabase.tls=true
+      - traefik.http.routers.deskcomm-supabase.tls.certresolver=letsencrypt
+      - traefik.http.routers.deskcomm-supabase.priority=500
+      - traefik.http.routers.deskcomm-supabase.service=deskcomm-supabase
+      - traefik.http.services.deskcomm-supabase.loadbalancer.server.port=8000
+    logging: *logging
+
+  # Aplica o schema do CRM no banco NOVO, cria o dono e semeia as chaves de cifra.
+  # Roda uma vez e sai; nas próximas implantações vê que o schema existe e só
+  # reaplica (modo idempotente do baseline).
+  db-init:
+    image: postgres:17-alpine
+    restart: "no"
+    mem_limit: 256m
+    memswap_limit: 256m
+    depends_on:
+      db:
+        condition: service_healthy
+      auth:
+        condition: service_healthy
+    volumes:
+      - ./supabase/baseline.sql:/init/baseline.sql:ro
+      - ./deploy/coolify/db-init.sh:/init/db-init.sh:ro
+    environment:
+      PGURL: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/postgres
+      AUTH_URL: http://auth:9999
+      SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
+      OWNER_EMAIL: ${OWNER_EMAIL}
+      OWNER_PASSWORD: ${OWNER_PASSWORD}
+      NUVEMSHOP_OAUTH_ENCRYPTION_KEY: ${NUVEMSHOP_OAUTH_ENCRYPTION_KEY}
+      CPF_ENCRYPTION_KEY: ${CPF_ENCRYPTION_KEY}
+    entrypoint: ["/bin/sh", "/init/db-init.sh"]
+    exclude_from_hc: true
+    logging: *logging
+
+  # ─── CRM ──────────────────────────────────────────────────────────────────
+  app:
+    image: ghcr.io/muamuamed/deskcommcrm:olx-multicontas
+    pull_policy: always
+    restart: unless-stopped
+    mem_limit: 768m
+    memswap_limit: 768m
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+      api-gw:
+        condition: service_healthy
+      srh:
+        condition: service_started
+      waha:
+        condition: service_started
+    environment: &crm-env
+      NODE_ENV: production
+      NODE_OPTIONS: --max-old-space-size=640
+      DOMAIN: ${DOMAIN}
+      NEXT_PUBLIC_APP_URL: ${PUBLIC_URL}
+      NEXT_PUBLIC_ADMIN_URL: ${PUBLIC_URL}
+      NEXT_PUBLIC_SUPABASE_URL: ${PUBLIC_URL}
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${ANON_KEY}
+      SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
+      # Servidor fala com o Supabase pela rede interna, sem sair pela internet.
+      SUPABASE_SERVER_URL: http://api-gw:8000
+      SUPABASE_DB_URL: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/postgres
+      SUPABASE_DB_ADMIN_URL: ""
+      SINGLE_SERVER: "1"
+      APP_NAME: DeskcommCRM
+      APP_LOCALE: pt-BR
+      SENTRY_DSN: "off"
+      INTERNAL_SECRET: ${INTERNAL_SECRET}
+      INTERNAL_CRON_SECRET: ${INTERNAL_CRON_SECRET}
+      NUVEMSHOP_OAUTH_ENCRYPTION_KEY: ${NUVEMSHOP_OAUTH_ENCRYPTION_KEY}
+      NUVEMSHOP_ENABLED: "false"
+      CPF_ENCRYPTION_KEY: ${CPF_ENCRYPTION_KEY}
+      AI_CRED_AES_KEY: ${AI_CRED_AES_KEY}
+      WAHA_BYO_ENCRYPTION_KEY: ${WAHA_BYO_ENCRYPTION_KEY}
+      IMPERSONATE_COOKIE_SECRET: ${IMPERSONATE_COOKIE_SECRET}
+      LGPD_SIGNING_KEY: ${LGPD_SIGNING_KEY}
+      WAHA_API_BASE_URL: http://waha:3000
+      WAHA_WEBHOOK_BASE_URL: http://app:3000
+      WAHA_API_KEY: ${WAHA_API_KEY}
+      WAHA_HMAC_SECRET: ${WAHA_HMAC_SECRET}
+      WAHA_WEBHOOK_REQUIRE_SIGNATURE: "false"
+      UPSTASH_REDIS_REST_URL: http://srh:80
+      UPSTASH_REDIS_REST_TOKEN: ${SRH_TOKEN}
+      INTERNAL_AGENT_RUN_STUB: "false"
+      EVENT_LOG_WORKER_DRAINS: "true"
+      AI_PROVIDER: ${AI_PROVIDER:-anthropic}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURITY: starttls
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-}
+      # Canal OLX (multicontas) ligado nesta instalação.
+      OLX_ENABLED: "true"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('net').connect(3000,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 60s
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.deskcomm-app.rule=Host(`${DOMAIN}`)
+      - traefik.http.routers.deskcomm-app.entrypoints=https
+      - traefik.http.routers.deskcomm-app.tls=true
+      - traefik.http.routers.deskcomm-app.tls.certresolver=letsencrypt
+      - traefik.http.routers.deskcomm-app.priority=100
+      - traefik.http.routers.deskcomm-app.service=deskcomm-app
+      - traefik.http.services.deskcomm-app.loadbalancer.server.port=3000
+      - traefik.http.routers.deskcomm-app-http.rule=Host(`${DOMAIN}`)
+      - traefik.http.routers.deskcomm-app-http.entrypoints=http
+      - traefik.http.routers.deskcomm-app-http.middlewares=redirect-to-https
+      # O webhook global do WAHA nunca é público (só por dentro da rede).
+      - traefik.http.routers.deskcomm-waha-bloqueado.rule=Host(`${DOMAIN}`) && Path(`/api/v1/webhooks/waha`)
+      - traefik.http.routers.deskcomm-waha-bloqueado.entrypoints=https
+      - traefik.http.routers.deskcomm-waha-bloqueado.tls=true
+      - traefik.http.routers.deskcomm-waha-bloqueado.priority=1000
+      - traefik.http.routers.deskcomm-waha-bloqueado.service=noop@internal
+    logging: *logging
+
+  worker:
+    image: ghcr.io/muamuamed/deskcomm-worker:olx-multicontas
+    pull_policy: always
+    restart: unless-stopped
+    mem_limit: 448m
+    memswap_limit: 448m
+    stop_grace_period: 40s
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      <<: *crm-env
+      NODE_OPTIONS: --max-old-space-size=352
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:8787/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging: *logging
+
+  scheduler:
+    image: ghcr.io/muamuamed/deskcomm-scheduler:olx-multicontas
+    pull_policy: always
+    restart: unless-stopped
+    mem_limit: 64m
+    memswap_limit: 64m
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [SETGID]
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      TZ: UTC
+      INTERNAL_SECRET: ${INTERNAL_SECRET}
+    logging: *logging
+
+  waha:
+    image: devlikeapro/waha:noweb-arm-2026.11.1
+    restart: unless-stopped
+    mem_limit: 768m
+    memswap_limit: 768m
+    security_opt: [no-new-privileges:true]
+    environment:
+      WAHA_API_KEY: sha512:${WAHA_API_KEY_SHA512}
+      WHATSAPP_HOOK_URL: http://app:3000/api/v1/webhooks/waha
+      WHATSAPP_HOOK_EVENTS: message.any,message.ack,message.edited,message.revoked,message.reaction,session.status,state.change,call.received
+      WHATSAPP_HOOK_HMAC_KEY: ${WAHA_HMAC_SECRET}
+      WHATSAPP_DEFAULT_ENGINE: NOWEB
+      WAHA_NOWEB_WA_VERSION: auto-web
+      WAHA_NOWEB_WA_VERSION_FORCE: "false"
+      WAHA_DASHBOARD_ENABLED: "false"
+      WHATSAPP_RESTART_ALL_SESSIONS: "True"
+      WHATSAPP_FILES_FOLDER: /app/.media
+      WHATSAPP_FILES_LIFETIME: "3600"
+    volumes:
+      - deskcomm-waha-data:/app/.sessions
+      - deskcomm-waha-media:/app/.media
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    mem_limit: 96m
+    memswap_limit: 96m
+    security_opt: [no-new-privileges:true]
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+    logging: *logging
+
+  srh:
+    image: hiett/serverless-redis-http@sha256:5b0bb9239fce53abf87b2018a7a0deb9ec7bd900c5360738fe5fbeeb426f9150
+    restart: unless-stopped
+    mem_limit: 96m
+    memswap_limit: 96m
+    security_opt: [no-new-privileges:true]
+    environment:
+      SRH_MODE: env
+      SRH_TOKEN: ${SRH_TOKEN}
+      SRH_CONNECTION_STRING: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    logging: *logging
+
+volumes:
+  deskcomm-db-data:
+  deskcomm-db-config:
+  deskcomm-storage:
+  deskcomm-waha-data:
+  deskcomm-waha-media:
