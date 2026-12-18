@@ -10,11 +10,11 @@
 #   db ............ 1024m          app ......... 768m
 #   auth .......... 128m           worker ...... 448m
 #   rest .......... 128m           waha ........ 768m
-#   realtime ...... 256m           scheduler ... 64m
+#   realtime ...... 192m           scheduler ... 64m
 #   storage ....... 192m           redis ....... 96m
-#   meta .......... 128m           srh ......... 96m
+#   meta .......... 256m           srh ......... 96m
 #   api-gw ........ 128m
-#   imgproxy ...... 96m            TOTAL ....... ~4,3 GB (+ folga até 4,5)
+#   imgproxy ...... 64m             TOTAL ....... ~4,3 GB (+ folga até 4,5)
 #   db-init (roda e sai) 256m
 #
 # Fora de propósito: Studio, Edge Functions, Analytics/Vector e Supavisor —
@@ -156,8 +156,8 @@ services:
   realtime:
     image: supabase/realtime:v2.134.10
     restart: unless-stopped
-    mem_limit: 256m
-    memswap_limit: 256m
+    mem_limit: 192m
+    memswap_limit: 192m
     depends_on:
       db:
         condition: service_healthy
@@ -188,8 +188,8 @@ services:
   imgproxy:
     image: darthsim/imgproxy:v3.31.4
     restart: unless-stopped
-    mem_limit: 96m
-    memswap_limit: 96m
+    mem_limit: 64m
+    memswap_limit: 64m
     volumes:
       - deskcomm-storage:/var/lib/storage
     environment:
@@ -242,8 +242,8 @@ services:
   meta:
     image: supabase/postgres-meta:v0.99.0
     restart: unless-stopped
-    mem_limit: 128m
-    memswap_limit: 128m
+    mem_limit: 256m
+    memswap_limit: 256m
     depends_on:
       db:
         condition: service_healthy
@@ -255,6 +255,7 @@ services:
       PG_META_DB_USER: postgres
       PG_META_DB_PASSWORD: ${POSTGRES_PASSWORD}
       CRYPTO_KEY: ${PG_META_CRYPTO_KEY}
+      NODE_OPTIONS: --max-old-space-size=192
     logging: *logging
 
   # Gateway do Supabase: /auth/v1, /rest/v1, /realtime/v1, /storage/v1.
