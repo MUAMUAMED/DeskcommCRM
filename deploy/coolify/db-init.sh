@@ -20,6 +20,13 @@ until psqlq -c 'select 1' >/dev/null 2>&1; do
   sleep 2
 done
 
+log "aguardando o schema do Storage (criado pelo serviço de Storage)"
+i=0
+until [ "$(psqlq -c "select 1 from information_schema.tables where table_schema='storage' and table_name='buckets'" 2>/dev/null)" = "1" ]; do
+  i=$((i + 1)); [ "$i" -gt 90 ] && { log "schema storage não apareceu"; exit 1; }
+  sleep 2
+done
+
 log "extensões"
 psqlq -c "create extension if not exists vector with schema public;
           create extension if not exists citext with schema public;
