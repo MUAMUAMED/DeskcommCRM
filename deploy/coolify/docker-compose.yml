@@ -292,6 +292,15 @@ services:
       - traefik.http.routers.deskcomm-supabase.priority=500
       - traefik.http.routers.deskcomm-supabase.service=deskcomm-supabase
       - traefik.http.services.deskcomm-supabase.loadbalancer.server.port=8000
+      # Webhook global do WhatsApp: só por dentro da rede. De fora, 403.
+      - traefik.http.routers.deskcomm-waha-bloqueado.rule=Host(`${DOMAIN}`) && Path(`/api/v1/webhooks/waha`)
+      - traefik.http.routers.deskcomm-waha-bloqueado.entrypoints=https
+      - traefik.http.routers.deskcomm-waha-bloqueado.tls=true
+      - traefik.http.routers.deskcomm-waha-bloqueado.tls.certresolver=letsencrypt
+      - traefik.http.routers.deskcomm-waha-bloqueado.priority=1000
+      - traefik.http.routers.deskcomm-waha-bloqueado.middlewares=deskcomm-bloqueia
+      - traefik.http.routers.deskcomm-waha-bloqueado.service=deskcomm-supabase
+      - traefik.http.middlewares.deskcomm-bloqueia.ipallowlist.sourcerange=127.0.0.1/32
     logging: *logging
 
   # Aplica o schema do CRM no banco NOVO, cria o dono e semeia as chaves de cifra.
@@ -390,24 +399,6 @@ services:
       timeout: 5s
       retries: 15
       start_period: 60s
-    labels:
-      - traefik.enable=true
-      - traefik.http.routers.deskcomm-app.rule=Host(`${DOMAIN}`)
-      - traefik.http.routers.deskcomm-app.entrypoints=https
-      - traefik.http.routers.deskcomm-app.tls=true
-      - traefik.http.routers.deskcomm-app.tls.certresolver=letsencrypt
-      - traefik.http.routers.deskcomm-app.priority=100
-      - traefik.http.routers.deskcomm-app.service=deskcomm-app
-      - traefik.http.services.deskcomm-app.loadbalancer.server.port=3000
-      - traefik.http.routers.deskcomm-app-http.rule=Host(`${DOMAIN}`)
-      - traefik.http.routers.deskcomm-app-http.entrypoints=http
-      - traefik.http.routers.deskcomm-app-http.middlewares=redirect-to-https
-      # O webhook global do WAHA nunca é público (só por dentro da rede).
-      - traefik.http.routers.deskcomm-waha-bloqueado.rule=Host(`${DOMAIN}`) && Path(`/api/v1/webhooks/waha`)
-      - traefik.http.routers.deskcomm-waha-bloqueado.entrypoints=https
-      - traefik.http.routers.deskcomm-waha-bloqueado.tls=true
-      - traefik.http.routers.deskcomm-waha-bloqueado.priority=1000
-      - traefik.http.routers.deskcomm-waha-bloqueado.service=noop@internal
     logging: *logging
 
   worker:
